@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 0.1.0-beta.2 — 2026-12-02
+
+### 中文
+
+- 支持 DSH 0.2.3-alpha.3。确认成功完成的 apply_patch 写入属于当前计划轮次，并按文件版本和 Markdown 标题验收。
+- 可按计划名搜索运行记录。慢连接下合并轮询，单项会话暂时不可读时其余回执继续入账。
+
+### English
+
+- Support DSH 0.2.3-alpha.3. Verify completed apply_patch writes from the scheduled turn against the report version and required Markdown headings.
+- Search runs by plan name. Coalesce polls on slow connections and continue recording other receipts if one session is temporarily unavailable.
+
 ## 0.1.0-beta.1
 
 ### 中文

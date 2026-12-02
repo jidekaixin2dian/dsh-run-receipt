@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconArchiveCheckOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { en, zh } from './copy.js'
 
@@ -214,17 +214,20 @@ function Panel({ t, openSession, openFile }) {
   const [selected, setSelected] = useState(null)
   const [editing, setEditing] = useState(null)
   const [onlyUnread, setOnlyUnread] = useState(false)
+  const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const [issue, setIssue] = useState('')
   const [busy, setBusy] = useState(false)
   const owner = useRef()
   const sequence = useRef(0)
   const working = useRef(false)
+  const polling = useRef(null)
   const locale = t('runs') === zh.runs ? 'zh-CN' : 'en'
 
   async function update(payload) {
     const signal = owner.current?.signal
-    if (!signal || signal.aborted || working.current) return false
+    if (!signal || signal.aborted || working.current || (!payload && polling.current === signal)) return false
+    if (!payload) polling.current = signal
     const seq = ++sequence.current
     if (payload) {
       working.current = true
@@ -232,7 +235,8 @@ function Panel({ t, openSession, openFile }) {
       setIssue('')
     }
     try {
-      const data = await request(payload, signal)
+      const requestSignal = payload ? signal : AbortSignal.any([signal, AbortSignal.timeout(12_000)])
+      const data = await request(payload, requestSignal)
       if (!signal.aborted && seq === sequence.current) {
         setView(data)
         setIssue('')
@@ -241,6 +245,7 @@ function Panel({ t, openSession, openFile }) {
     } catch (error) {
       if (!signal.aborted && seq === sequence.current) setIssue(error.message)
     } finally {
+      if (!payload && polling.current === signal) polling.current = null
       if (payload && !signal.aborted) {
         working.current = false
         setBusy(false)
@@ -260,7 +265,11 @@ function Panel({ t, openSession, openFile }) {
     return () => { active.abort(); clearInterval(timer) }
   }, [])
 
-  const rows = (view?.rows ?? []).filter(row => !onlyUnread || !row.manual?.readAt)
+  const query = search.trim().toLocaleLowerCase(locale)
+  const rows = useMemo(() => (view?.rows ?? []).filter(row =>
+    (!onlyUnread || !row.manual?.readAt)
+    && (!query || row.title.toLocaleLowerCase(locale).includes(query))
+  ), [view, onlyUnread, query, locale])
   const pageIndex = Math.min(page, Math.max(0, Math.ceil(rows.length / chunk) - 1))
   const matchingRuns = selected && !selected.receipt
     ? view?.rows.filter(row => row.receipt && row.taskId === selected.taskId && row.at === selected.at) ?? [] : []
@@ -304,6 +313,8 @@ function Panel({ t, openSession, openFile }) {
         </section>)}
       </div> : <>
         <div className="rr-filter" aria-label={t('runs')}>
+          <input className="rr-input" type="search" aria-label={t('searchRuns')} placeholder={t('searchRuns')}
+            value={search} onChange={event => { setSearch(event.target.value); setPage(0) }} />
           {[false, true].map(filter => <Button key={String(filter)} size="sm" variant={filter === onlyUnread ? 'outline' : 'ghost'}
             aria-pressed={filter === onlyUnread} onClick={() => { setOnlyUnread(filter); setPage(0) }}>{t(filter ? 'unread' : 'all')}</Button>)}
         </div>
@@ -311,7 +322,7 @@ function Panel({ t, openSession, openFile }) {
           <div className="rr-list">
             {rows.length ? rows.slice(pageIndex * chunk, (pageIndex + 1) * chunk).map(row => <RunRow
               key={row.key} row={row} t={t} locale={locale} selected={selectedRow?.key === row.key} onSelect={() => setSelected(row)} />)
-              : <p className="rr-empty">{t(onlyUnread ? 'noUnread' : tracked ? 'noRuns' : 'choosePlan')}</p>}
+              : <p className="rr-empty">{t(query ? 'noSearchRuns' : onlyUnread ? 'noUnread' : tracked ? 'noRuns' : 'choosePlan')}</p>}
             {rows.length > chunk && <div className="rr-actions rr-pagination">
               <Button size="sm" disabled={!pageIndex} onClick={() => setPage(pageIndex - 1)}>{t('previous')}</Button>
               <Button size="sm" disabled={(pageIndex + 1) * chunk >= rows.length} onClick={() => setPage(pageIndex + 1)}>{t('next')}</Button>

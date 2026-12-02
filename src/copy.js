@@ -1,4 +1,5 @@
 export const en = {
+  searchRuns: 'Search by plan name', noSearchRuns: 'No matching runs.',
   title: 'Run Receipt', runs: 'Runs', plans: 'Plans', refresh: 'Refresh', loading: 'Loading…',
   all: 'All runs', unread: 'Unread', read: 'Read', next: 'Next', previous: 'Previous',
   noRuns: 'No runs to show.', choosePlan: 'Choose a native schedule in Plans to start tracking.',
@@ -51,6 +52,7 @@ export const en = {
 }
 
 export const zh = {
+  searchRuns: '按计划名称搜索', noSearchRuns: '没有匹配的运行。',
   title: '定时任务验收箱', runs: '运行记录', plans: '订阅计划', refresh: '刷新', loading: '正在加载…',
   all: '全部运行', unread: '未读', read: '已读', next: '下一页', previous: '上一页',
   noRuns: '暂无运行记录。', choosePlan: '在「订阅计划」里选择一条原生任务，开始跟踪。',

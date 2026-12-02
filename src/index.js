@@ -3,7 +3,7 @@ import { ledgerAt } from './store.js'
 import { createMonitor, SAMPLE_MS } from './monitor.js'
 
 export const name = 'dsh-run-receipt'
-export const inject = ['schedule', 'sessionQuery', 'fs', 'profileContext', 'connection']
+export const inject = ['schedule', 'sessionQuery', 'fs', 'profileContext', 'connection', 'tools']
 const route = '/api/run-receipt'
 
 function reply(status, value) {
@@ -81,6 +81,22 @@ export function apply(ctx) {
       ctx.logger.warn('Run Receipt could not read a file observation.', error.code ?? error.name)
     }
   })
+  ctx.on('tools/result', (execution, result) => {
+    try {
+      monitor.onToolResult(execution, result)
+    } catch (error) {
+      ctx.logger.warn('Run Receipt could not verify a patch result.', error.code ?? error.name)
+    }
+  })
+  ctx.on('fs/write-intent', async (target, actor, next) => {
+    const intent = await next()
+    try {
+      await monitor.onWriteIntent(target, actor, intent)
+    } catch (error) {
+      ctx.logger.warn('Run Receipt could not record a patch write intent.', error.code ?? error.name)
+    }
+    return intent
+  }, { prepend: true })
   ctx.effect(() => {
     const interval = setInterval(enqueueSample, SAMPLE_MS)
     enqueueSample(0)

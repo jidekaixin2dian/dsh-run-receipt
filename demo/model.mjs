@@ -22,8 +22,13 @@ const server = createServer(async (req, res) => {
     }
     const results = messages.filter(message => message.role === 'tool').length
     const rewrite = prompt.includes('RUN_RECEIPT_REWRITE')
-    const action = rewrite ? ['read', 'write'][results] : prompt.includes('RUN_RECEIPT_WRITE') && results === 0 ? 'write' : undefined
-    const args = { file_path: 'morning.md' }
+    const patch = prompt.includes('RUN_RECEIPT_PATCH')
+    const action = rewrite ? ['read', 'write'][results]
+      : results > 0 ? undefined : patch ? 'apply_patch' : prompt.includes('RUN_RECEIPT_WRITE') ? 'write' : undefined
+    const args = action === 'apply_patch'
+      ? { input: ['*** Begin Patch', '*** Add File: morning.md', ...report.trimEnd().split('\n').map(line => '+' + line),
+        '*** Add File: patch-companion.txt', '+Another file in the same patch', '*** End Patch'].join('\n') }
+      : { file_path: 'morning.md' }
     if (action === 'write') args.content = rewrite ? report + '\nSibling task updated this file.\n' : report
     const delta = action
       ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_morning_demo_' + results, type: 'function', function: {

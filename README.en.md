@@ -6,7 +6,7 @@ Open Run Receipt from the DSH sidebar to review delivery, execution, and report 
 
 ## Install
 
-This preview targets **DSH 0.2.2-rc.1 through the 0.2.2 series**. Web was verified on Windows with `0.2.2-rc.1` and `0.2.2-rc.5`. Stop the target Web profile and install into that same profile.
+This preview targets **DSH 0.2.2-rc.1 through 0.2.3-alpha.3**. Stop the target Web profile and install into that same profile.
 
 ```powershell
 dsh plugin --profile web add github:jidekaixin2dian/dsh-run-receipt -y
@@ -22,7 +22,7 @@ Use the same `DSH_HOME` for installation and startup. In Desktop, open **Plugins
 3. In **Runs**, select a row to see the matched session, event sequence, reviewed file version, and heading checks. Use **Check current version** to compare it with the reviewed version and open or reveal the current file.
 4. Mark the run as read, or confirm that a completed run was expected to produce no report. The inbox retains both the manual review and the automatic check.
 
-A file passes when the matched turn successfully updated it with DSH’s `write` or `edit` tool and the reviewed version matches that write. Other file changes are recorded as observations. Retained deliveries can be linked to turns. File evidence starts when a rule takes effect. **No receipt observed** appears for a continuously observed due window, with both observation timestamps in the details.
+A file passes when the matched turn successfully updated it with DSH’s `write`, `edit`, or `apply_patch` tool and the reviewed version matches that write. Other file changes are recorded as observations. Retained deliveries can be linked to turns. File evidence starts when a rule takes effect. **No receipt observed** appears for a continuously observed due window, with both observation timestamps in the details.
 
 Rule edits apply to subsequent occurrences. Subscriptions, review evidence, and manual state are stored in the profile’s `run-receipt/ledger.json`. The file remains available for a later reinstall.
 

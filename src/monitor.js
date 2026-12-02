@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path'
-import { associate, auditFile, confirmedMutation, isMutation, occurrencePath, relativePath, reminder, validInstant } from './evidence.js'
+import { associate, auditFile, confirmedMutation, isMutation, occurrencePath, patchChangedPath, relativePath, reminder, validInstant } from './evidence.js'
 import { workspaceFile } from './files.js'
 
 export const SAMPLE_MS = 15_000
@@ -36,6 +36,7 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
   let catalog = []
   let failure = null
   let checkedAt = null
+  let snapshotView
   let queue = Promise.resolve()
   let stopping = false
   let windows = new Map()
@@ -59,6 +60,14 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
       root: entry.target.kind === 'new' ? (entry.target.create.cwd ?? process.cwd()) : null }
   }
 
+  async function workspaceMatches(root, snapshot, signal) {
+    const files = ctx.get?.('workspaceFiles')
+    const cwd = typeof files?.scopeOf === 'function'
+      ? (await files.scopeOf(snapshot.session.id, signal))?.workspaceRoot
+      : snapshot.session.cwd
+    return sameRoot(root, cwd)
+  }
+
   function ruleFor(task, watch, at) {
     const revision = watch.revisions.findLast(item => item.from <= at)
     if (!revision || !revision.on) return null
@@ -67,20 +76,27 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
 
   function view() {
     const state = ledger.state
+    if (snapshotView?.state === state && snapshotView.catalog === catalog && snapshotView.windows === windows &&
+        snapshotView.failure === failure && snapshotView.checkedAt === checkedAt) return snapshotView.value
+    const existing = Object.values(state.rows)
+    const occurrences = new Set(existing.map(row => keyFor(row.taskId, row.at)))
+    const tasks = new Map(catalog.map(item => [item.id, item]))
     const pending = Array.from(windows, ([taskId, window]) => {
-      const task = catalog.find(item => item.id === taskId)
+      const task = tasks.get(taskId)
       if (!task || !state.watches[taskId]?.on) return null
       const key = keyFor(taskId, window.at)
-      if (state.rows[key] || Object.values(state.rows).some(row => row.taskId === taskId && row.at === window.at)) return null
+      if (occurrences.has(key)) return null
       return { key, taskId, title: task.title, at: window.at, zone: task.zone, expectation: 'waiting',
         observation: { first: iso(window.first), last: iso(window.last) },
         rule: ruleFor(task, state.watches[taskId], window.at) }
     }).filter(Boolean)
-    const rows = [...Object.values(state.rows), ...pending].sort((a, b) => b.at.localeCompare(a.at))
-    return {
+    const rows = [...existing, ...pending].sort((a, b) => b.at.localeCompare(a.at))
+    const value = {
       failure, checkedAt, rows,
       plans: catalog.map(task => ({ ...task, watch: currentRule(state.watches[task.id]) ?? null })),
     }
+    snapshotView = { state, catalog, windows, failure, checkedAt, value }
+    return value
   }
 
   async function sample({ refreshCatalog = false } = {}) {
@@ -91,7 +107,7 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
     try {
       nextCatalog = (await ctx.schedule.catalog()).map(plan)
     } catch {
-      windows.clear()
+      windows = new Map()
       failure = 'catalogUnavailable'
       return
     }
@@ -214,7 +230,13 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
     const rule = row.rule
     if (execution.status !== 'completed' || !rule?.path) return { execution, final: true }
     const checkedAt = iso(now())
-    if (row.scopeChanged || !sameRoot(rule.root, snapshot.session.cwd) || !sameRoot(rule.root, currentRule(ledger.state.watches[row.taskId])?.root)
+    let sameWorkspace
+    try { sameWorkspace = await workspaceMatches(rule.root, snapshot, abort.signal) }
+    catch {
+      abort.signal.throwIfAborted()
+      return { execution, final: false }
+    }
+    if (row.scopeChanged || !sameWorkspace || !sameRoot(rule.root, currentRule(ledger.state.watches[row.taskId])?.root)
         || currentRule(ledger.state.watches[row.taskId])?.from !== rule.from) {
       return { execution, artifact: { status: 'unknown', reason: 'scopeChanged', checkedAt }, final: true }
     }
@@ -244,7 +266,7 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
       const rule = ruleFor(task, watch, payload.at)
       if (!rule?.path || rule.zone !== task.zone || !sameRoot(rule.root, task.root) || !sameRoot(rule.root, session.header.cwd)) return
       candidates.set(session.id, { key: keyFor(task.id, payload.at, event.data.id),
-        rule, taskId: task.id, startedAt: now(), messageSeq: event.seq, calls: new Map() })
+        rule, taskId: task.id, startedAt: now(), messageSeq: event.seq, calls: new Map(), creates: new Set() })
       return
     }
     const candidate = candidates.get(session.id)
@@ -262,6 +284,7 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
     const call = candidate.calls.get(callId)
     const proof = observed.get(session)?.get(callId)
     candidate.calls.delete(callId)
+    candidate.creates.delete(callId)
     observed.get(session)?.delete(callId)
     if (!ledger.state.watches[candidate.taskId]?.on || currentRule(ledger.state.watches[candidate.taskId])?.from !== candidate.rule.from
         || call === undefined || call <= candidate.messageSeq || !event.sourceEventSeqs?.includes(call)
@@ -271,18 +294,50 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
       revision: candidate.rule.from, messageSeq: candidate.messageSeq, resultSeq: event.seq, at: iso(event.time), capturedAt: now() } } })
   }
 
-  function onObserved(target, observation, actor) {
-    if (stopping || observation.kind !== 'present' || !isMutation(actor?.name)) return
+  function trackedTarget(target, actor) {
+    if (stopping || !isMutation(actor?.name)) return null
     const session = actor.agent?.session
     const candidate = session && candidates.get(session.id)
-    if (!candidate || !candidate.calls.has(actor.callId)) return
+    if (!candidate || !candidate.calls.has(actor.callId)) return null
     const rule = currentRule(ledger.state.watches[candidate.taskId])
-    if (!rule?.on || rule.from !== candidate.rule.from) return
+    if (!rule?.on || rule.from !== candidate.rule.from) return null
     const path = ctx.fs.processPath(target)
-    if (!sameRoot(path, resolve(candidate.rule.root, candidate.rule.path))) return
+    return sameRoot(path, resolve(candidate.rule.root, candidate.rule.path)) ? { session, candidate, path } : null
+  }
+
+  function onObserved(target, observation, actor) {
+    const tracked = trackedTarget(target, actor)
+    if (!tracked) return
+    const { session, path } = tracked
     let calls = observed.get(session)
+    if (observation.kind !== 'present') {
+      calls?.delete(actor.callId)
+      return
+    }
     if (!calls) { calls = new Map(); observed.set(session, calls) }
     calls.set(actor.callId, { path, version: observation.version, name: actor.name })
+  }
+
+  async function onWriteIntent(target, actor, intent) {
+    if (actor?.name !== 'apply_patch') return
+    const creates = trackedTarget(target, actor)?.candidate.creates
+    if (!creates) return
+    creates.delete(actor.callId)
+    // With a bare provider, a null diff basis can also mean an existing file
+    // was too large to snapshot. Check the exact destination before commit.
+    if (intent?.kind === 'createIfAbsent'
+        || (intent === undefined && await ctx.fs.stat(target, actor.signal) === undefined)) {
+      creates.add(actor.callId)
+    }
+  }
+
+  function onToolResult(execution, result) {
+    if (stopping || execution.name !== 'apply_patch' || execution.parent !== undefined || !execution.agent) return
+    const session = execution.agent.session
+    const calls = observed.get(session)
+    const proof = calls?.get(execution.callId)
+    const created = candidates.get(session.id)?.creates.has(execution.callId)
+    if (proof && patchChangedPath(result, proof.path, created)) proof.patchChanged = true
   }
 
   function setWatch(payload) {
@@ -306,6 +361,7 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
         const revision = { ...desired, from: iso(Math.max(now(), time(from) + 1 || 0)) }
         ledger.save({ ...state, watches: { ...state.watches, [task.id]: { on: payload.on, revisions: [...before?.revisions ?? [], revision] } } })
         windows.delete(task.id)
+        snapshotView = undefined
       }
       await sample({ refreshCatalog: true })
       return view()
@@ -331,18 +387,20 @@ export function createMonitor(ctx, ledger, { now = Date.now } = {}) {
       const row = typeof payload.key === 'string' && Object.hasOwn(ledger.state.rows, payload.key) && ledger.state.rows[payload.key]
       if (!row?.rule?.path || !row.receipt || !row.execution?.turn) throw error('invalidRun')
       const snapshot = await ctx.sessionQuery.readSession(row.receipt.targetSessionId)
-      if (!sameRoot(row.rule.root, snapshot.session.cwd)) return { state: 'scopeChanged' }
-      return workspaceFile(ctx.fs, row.rule.root, row.rule.path, { signal: AbortSignal.any([signal, abort.signal]) })
+      const combined = AbortSignal.any([signal, abort.signal])
+      if (!await workspaceMatches(row.rule.root, snapshot, combined)) return { state: 'scopeChanged' }
+      return workspaceFile(ctx.fs, row.rule.root, row.rule.path, { signal: combined })
     })
   }
 
   return {
-    view, setWatch, mark, current, onSessionEvent, onObserved,
+    view, setWatch, mark, current, onSessionEvent, onObserved, onWriteIntent, onToolResult,
     refresh: options => transact(async () => { await sample(options); return view() }),
     stop() {
       stopping = true
       abort.abort()
       windows.clear()
+      snapshotView = undefined
       candidates.clear()
       return queue
     },

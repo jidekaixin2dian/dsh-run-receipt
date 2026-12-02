@@ -82,7 +82,8 @@ try {
   await page.goto(url)
   await openPanel()
   const run = Date.now().toString(36)
-  const first = await plan('Morning report · ' + run, 'RUN_RECEIPT_WRITE', 15)
+  const usePatch = process.env.RUN_RECEIPT_APPLY_PATCH_TEST === '1'
+  const first = await plan('Morning report · ' + run, usePatch ? 'RUN_RECEIPT_PATCH' : 'RUN_RECEIPT_WRITE', 15)
   await watch(first, 'morning.md', 'Highlights')
   await page.getByRole('button', { name: 'Runs', exact: true }).click()
   await page.locator('.rr-row').filter({ hasText: first.title }).getByText('Awaiting receipt').waitFor()
@@ -90,6 +91,7 @@ try {
   assert.equal(passed.execution.status, 'completed', JSON.stringify(passed))
   assert.equal(passed.artifact?.status, 'passed', JSON.stringify(passed))
   assert.deepEqual(passed.artifact.checks, [{ heading: 'Highlights', pass: true }])
+  if (usePatch) assert.equal((await readFile(join(workspace, 'patch-companion.txt'), 'utf8')).trim(), 'Another file in the same patch')
   const receipt = await rpc('schedule/history', { request: { id: first.id, limit: 10 } })
   assert.equal(receipt.records.length, 1)
   for (const key of ['targetSessionId', 'messageId', 'deliveredAt', 'scheduledAt']) {

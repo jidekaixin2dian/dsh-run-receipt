@@ -1,7 +1,7 @@
 import { lexer } from 'marked'
 
 export const MAX_REPORT_BYTES = 256 * 1024
-const mutationNames = new Set(['write', 'edit'])
+const mutationNames = new Set(['write', 'edit', 'apply_patch'])
 export const isMutation = name => mutationNames.has(name)
 const terminalFailures = new Set(['aborted', 'blocked', 'error', 'max-tokens', 'interrupted'])
 
@@ -81,10 +81,25 @@ export function associate(snapshot, row) {
 }
 
 export function confirmedMutation(event, observation) {
-  if (!observation || event.data.message?.isError !== false || event.data.meta?.path !== observation.path) return false
+  if (!observation || event.data.message?.isError !== false) return false
   const meta = event.data.meta
+  if (observation.name === 'apply_patch') {
+    return observation.patchChanged === true && meta?.stopped === false
+  }
+  if (meta?.path !== observation.path) return false
   return (observation.name === 'write' && meta.operation === 'create')
     || (Array.isArray(meta.diffs) && meta.diffs.some(diff => diff.path === observation.path && diff.oldText !== diff.newText))
+}
+
+export function patchChangedPath(result, path, created = false) {
+  const value = result?.value
+  if (result?.isError !== false || value?.phase !== 'commit' || value.cancelled !== false
+      || !Array.isArray(value.operations) || value.operations.some(op => op.status !== 'completed')) return false
+  const changes = value.operations.flatMap(op => op.changes ?? []).filter(change => change.path === path)
+  const before = changes[0]?.before
+  const after = changes.at(-1)?.after
+  return typeof after === 'string' && (typeof before === 'string' ? before !== after
+    : before === null && created && changes.length === 1)
 }
 
 export function headingResults(markdown, headings) {

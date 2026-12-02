@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { associate, auditFile, headingResults, occurrencePath, relativePath } from '../src/evidence.js'
+import { associate, auditFile, confirmedMutation, headingResults, occurrencePath, patchChangedPath, relativePath } from '../src/evidence.js'
 import { workspaceFile } from '../src/files.js'
 import { advanceWindow, createMonitor, observedMissing } from '../src/monitor.js'
 import { ledgerAt } from '../src/store.js'
@@ -65,6 +65,30 @@ test('a version changed by another task cannot borrow this turn’s write eviden
   const certified = { ...write, version: 'new' }
   assert.equal(auditFile({ file, baseline, write: certified, headings: ['Highlights'] }).status, 'passed')
   assert.equal(auditFile({ file, baseline, write: certified, headings: ['Missing'] }).reason, 'headingsMissing')
+})
+
+test('a completed apply_patch can prove a new file while stopped patches and unobserved writes cannot', () => {
+  const observed = { name: 'apply_patch', path: '/a/report.md', version: 'v2', patchChanged: true }
+  const result = (meta, isError = false) => ({ data: { message: { isError }, meta } })
+  assert.equal(confirmedMutation(result({ diffs: [], stopped: false }), observed), true)
+  assert.equal(confirmedMutation(result({ diffs: [], stopped: false }), undefined), false)
+  assert.equal(confirmedMutation(result({ diffs: [], stopped: false }, true), observed), false)
+  assert.equal(confirmedMutation(result({ diffs: [], stopped: true }), observed), false)
+  assert.equal(confirmedMutation(result({ diffs: [] }), observed), false)
+  assert.equal(confirmedMutation(result({ diffs: [], stopped: false }), { ...observed, patchChanged: false }), false)
+})
+
+test('patch proof compares the net change to the report itself', () => {
+  const path = '/a/report.md'
+  const change = (before, after, target = path) => ({ path: target, before, after })
+  const result = (...changes) => ({ isError: false, value: { phase: 'commit', cancelled: false,
+    operations: changes.map(change => ({ status: 'completed', changes: [change] })) } })
+  assert.equal(patchChangedPath(result(change(null, 'report')), path), false)
+  assert.equal(patchChangedPath(result(change(null, 'report')), path, true), true)
+  assert.equal(patchChangedPath(result(change('old', 'new')), path), true)
+  assert.equal(patchChangedPath(result(change('old', 'old'), change(null, 'new', '/a/other.md')), path), false)
+  assert.equal(patchChangedPath(result(change('old', 'new'), change('new', 'old')), path), false)
+  assert.equal(patchChangedPath(result(change('old', null)), path), false)
 })
 
 test('workspace resolution rejects a symlink target outside the selected root before reading', async () => {
@@ -168,4 +192,29 @@ test('ledger round trips and preserves its original data when a later parse fail
   writeFileSync(file, '{', 'utf8')
   assert.throws(() => ledgerAt(file), SyntaxError)
   assert.equal(readFileSync(file, 'utf8'), '{')
+})
+
+test('a scope lookup failure leaves that run retryable without stalling other receipts', async () => {
+  const db = ledger(), cwd = process.cwd(), other = 'plan-2'
+  const old = { on: true, from: iso(base - 60_000), path: 'report.md', root: cwd, zone: 'UTC', headings: [] }
+  const key = 'first'
+  const makeRow = (key, taskId, sessionId) => ({ key, taskId, at, mode: 'new', rule: old,
+    receipt: { ...receipt, targetSessionId: sessionId }, title: key, manual: {} })
+  db.save({ ...db.state, watches: { [taskId]: { on: true, revisions: [old] }, [other]: { on: true, revisions: [old] } },
+    rows: { [key]: makeRow(key, taskId, 'first-session'), second: makeRow('second', other, 'second-session') } })
+  const monitor = createMonitor({
+    schedule: { catalog: async () => [] },
+    sessionQuery: { readSession: async id => ({ ...session(firstTurn.map(event => event === scheduled && id === 'second-session'
+      ? { ...event, data: { ...event.data, content: [{ type: 'text', text: event.data.content[0].text.replace(taskId, other) }] } }
+      : event)), session: { id, cwd } }) },
+    get: () => ({ scopeOf: async id => {
+      if (id === 'first-session') throw new Error('temporarily unavailable')
+      return { workspaceRoot: join(cwd, 'another-workspace') }
+    } }),
+  }, db, { now: () => base + 1000 })
+  const view = await monitor.refresh()
+  assert.equal(view.rows.find(row => row.key === key).final, false)
+  assert.equal(view.rows.find(row => row.key === 'second').artifact.reason, 'scopeChanged')
+  assert.equal(monitor.view(), view)
+  await monitor.stop()
 })
